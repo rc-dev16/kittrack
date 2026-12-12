@@ -24,13 +24,13 @@ export function Navbar() {
   const navigate = useNavigate();
 
   async function handleLogout() {
+    navigate('/', { replace: true });
     await logout();
-    navigate('/login');
   }
 
   async function handleLogoutAll() {
+    navigate('/', { replace: true });
     await logoutAll();
-    navigate('/login');
   }
 
   return (
