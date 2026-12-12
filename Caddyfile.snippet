@@ -1,0 +1,6 @@
+# Add this block to MENTOR_CONNECT/Caddyfile (then reload mentor-connect-caddy-1)
+# Both Mentor-Connect, Paperbase, and KitTrack share the external `webproxy` Docker network.
+
+kittrack-hub.duckdns.org {
+    reverse_proxy kittrack-nginx:80
+}

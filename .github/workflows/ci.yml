@@ -1,0 +1,82 @@
+name: KitTrack CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  server:
+    name: Server Lint, Tests & Security Audit
+    runs-on: ubuntu-latest
+
+    services:
+      mongodb:
+        image: mongo:7
+        command: ['mongod', '--replSet', 'rs0', '--bind_ip_all']
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: Initialize MongoDB replica set
+        run: |
+          for i in $(seq 1 20); do
+            if docker exec $(docker ps -q --filter ancestor=mongo:7) mongosh --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] }).ok }' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Lint server
+        working-directory: server
+        run: npm run lint
+
+      - name: Run backend test suite
+        working-directory: server
+        run: npm test
+
+      - name: Production dependency audit
+        working-directory: server
+        run: npm audit --omit=dev --audit-level=high
+
+  client:
+    name: Client Lint & Production Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Lint client
+        working-directory: client
+        run: npm run lint
+
+      - name: Build client bundle
+        working-directory: client
+        run: npm run build

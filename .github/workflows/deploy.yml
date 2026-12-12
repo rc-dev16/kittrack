@@ -1,0 +1,143 @@
+name: Build & Deploy KitTrack to VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-package:
+    name: Test, Build Client & Package Release
+    runs-on: ubuntu-latest
+
+    services:
+      mongodb:
+        image: mongo:7
+        command: ['mongod', '--replSet', 'rs0', '--bind_ip_all']
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Initialize MongoDB replica set
+        run: |
+          for i in $(seq 1 20); do
+            if docker exec $(docker ps -q --filter ancestor=mongo:7) mongosh --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] }).ok }' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+      - name: Server install, lint, test & audit
+        working-directory: server
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm audit --omit=dev --audit-level=high
+
+      - name: Client install, lint & build
+        working-directory: client
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+
+      - name: Package release.tar.gz for 1-core VPS
+        run: |
+          tar -czf release.tar.gz \
+            client/dist \
+            server/src \
+            server/scripts \
+            server/package.json \
+            server/package-lock.json \
+            server/Dockerfile \
+            nginx/nginx.vps.conf \
+            docker-compose.vps.yml \
+            deploy.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kittrack-release
+          path: release.tar.gz
+          retention-days: 1
+
+  deploy-vps:
+    name: Deploy to InterServer VPS (/opt/kittrack)
+    needs: build-package
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kittrack-release
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          ssh-keyscan -p "${{ secrets.VPS_PORT || 22 }}" -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload release & deploy on VPS
+        env:
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
+          ALLOWED_ORIGIN: ${{ secrets.ALLOWED_ORIGIN }}
+          SEED_ADMIN_NAME: ${{ secrets.SEED_ADMIN_NAME }}
+          SEED_ADMIN_EMAIL: ${{ secrets.SEED_ADMIN_EMAIL }}
+          SEED_ADMIN_PASSWORD: ${{ secrets.SEED_ADMIN_PASSWORD }}
+          LAB_TIMEZONE: ${{ secrets.LAB_TIMEZONE || 'UTC' }}
+        run: |
+          SSH_OPTS="-i ~/.ssh/vps_key -p ${{ secrets.VPS_PORT || 22 }}"
+          TARGET="${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}"
+
+          ssh $SSH_OPTS "$TARGET" "sudo mkdir -p /opt/kittrack && sudo chown -R \$(whoami) /opt/kittrack"
+          scp -i ~/.ssh/vps_key -P "${{ secrets.VPS_PORT || 22 }}" release.tar.gz "$TARGET:/opt/kittrack/release.tar.gz"
+
+          ssh $SSH_OPTS "$TARGET" bash -s <<EOF
+          set -euo pipefail
+          cd /opt/kittrack
+          tar -xzf release.tar.gz
+          rm -f release.tar.gz
+          chmod +x deploy.sh
+
+          cat > /opt/kittrack/.env <<ENVFILE
+          NODE_ENV=production
+          PORT=3000
+          TRUST_PROXY_HOPS=2
+          LOG_LEVEL=info
+          UV_THREADPOOL_SIZE=16
+          MONGODB_URI=mongodb://mongo:27017/kittrack?replicaSet=rs0
+          REDIS_URL=redis://redis:6379
+          JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET}
+          JWT_ACCESS_TTL=10m
+          REFRESH_TOKEN_TTL_DAYS=7
+          REFRESH_GRACE_SECONDS=20
+          ALLOWED_ORIGIN=${ALLOWED_ORIGIN}
+          COOKIE_SECURE=true
+          LAB_TIMEZONE=${LAB_TIMEZONE}
+          MAX_ACTIVE_LOANS_PER_USER=3
+          MAX_QTY_PER_LOAN=5
+          MAX_LOAN_DAYS=14
+          BLOCK_BORROW_IF_OVERDUE=true
+          SEED_ADMIN_NAME=${SEED_ADMIN_NAME}
+          SEED_ADMIN_EMAIL=${SEED_ADMIN_EMAIL}
+          SEED_ADMIN_PASSWORD=${SEED_ADMIN_PASSWORD}
+          ENVFILE
+
+          sudo bash /opt/kittrack/deploy.sh
+          EOF

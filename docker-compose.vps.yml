@@ -1,0 +1,104 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: kittrack-mongo
+    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all', '--wiredTigerCacheSizeGB', '0.25']
+    restart: unless-stopped
+    mem_limit: 512m
+    volumes:
+      - kittrack_mongo_data:/data/db
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'mongosh',
+          '--quiet',
+          '--eval',
+          'try { rs.status().ok } catch (e) { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] }).ok }',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    logging: &json_logging
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    networks:
+      - kittrack_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: kittrack-redis
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '64mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+      ]
+    restart: unless-stopped
+    mem_limit: 96m
+    volumes:
+      - kittrack_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *json_logging
+    networks:
+      - kittrack_internal
+
+  kittrack-api:
+    build:
+      context: ./server
+    container_name: kittrack-api
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      TRUST_PROXY_HOPS: 2
+      COOKIE_SECURE: 'true'
+      MONGODB_URI: mongodb://mongo:27017/kittrack?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging: *json_logging
+    networks:
+      - kittrack_internal
+
+  kittrack-nginx:
+    image: nginx:1.27-alpine
+    container_name: kittrack-nginx
+    restart: unless-stopped
+    mem_limit: 64m
+    volumes:
+      - ./client/dist:/usr/share/nginx/html:ro
+      - ./nginx/nginx.vps.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - kittrack-api
+    logging: *json_logging
+    networks:
+      - kittrack_internal
+      - webproxy
+
+volumes:
+  kittrack_mongo_data:
+  kittrack_redis_data:
+
+networks:
+  kittrack_internal:
+    driver: bridge
+  webproxy:
+    external: true

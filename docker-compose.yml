@@ -1,0 +1,93 @@
+services:
+  mongo:
+    image: mongo:7
+    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all']
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'mongosh',
+          '--quiet',
+          '--eval',
+          'try { rs.status().ok } catch (e) { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] }).ok }',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    networks:
+      - kittrack_internal
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - kittrack_internal
+
+  server1: &server_base
+    build:
+      context: ./server
+    environment: &server_env
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
+      MONGODB_URI: mongodb://mongo:27017/kittrack?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-replace-with-at-least-32-chars-of-random-entropy}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-10m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      REFRESH_GRACE_SECONDS: ${REFRESH_GRACE_SECONDS:-20}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      LAB_TIMEZONE: ${LAB_TIMEZONE:-UTC}
+      MAX_ACTIVE_LOANS_PER_USER: ${MAX_ACTIVE_LOANS_PER_USER:-3}
+      MAX_QTY_PER_LOAN: ${MAX_QTY_PER_LOAN:-5}
+      MAX_LOAN_DAYS: ${MAX_LOAN_DAYS:-14}
+      BLOCK_BORROW_IF_OVERDUE: ${BLOCK_BORROW_IF_OVERDUE:-true}
+      SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Lab Admin}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@kittrack.local}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kittrack_internal
+
+  server2:
+    <<: *server_base
+
+  server3:
+    <<: *server_base
+
+  nginx:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    ports:
+      - '${KITTRACK_HTTP_PORT:-8080}:80'
+    depends_on:
+      - server1
+      - server2
+      - server3
+    networks:
+      - kittrack_internal
+
+volumes:
+  mongo_data:
+  redis_data:
+
+networks:
+  kittrack_internal:
+    driver: bridge

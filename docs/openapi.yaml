@@ -1,0 +1,264 @@
+openapi: 3.0.3
+info:
+  title: KitTrack API
+  version: 1.0.0
+  description: Shared lab equipment inventory and borrowing API with ACID transaction guarantees.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: kittrack_rt
+  schemas:
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail, requestId]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              message: { type: string }
+        requestId: { type: string }
+    User:
+      type: object
+      properties:
+        _id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [member, admin] }
+        isActive: { type: boolean }
+        activeLoanCount: { type: integer }
+    Item:
+      type: object
+      properties:
+        _id: { type: string }
+        name: { type: string }
+        category: { type: string }
+        description: { type: string }
+        totalQuantity: { type: integer }
+        availableQuantity: { type: integer }
+        lowStockThreshold: { type: integer }
+        location: { type: string }
+        isActive: { type: boolean }
+        version: { type: integer }
+    Loan:
+      type: object
+      properties:
+        _id: { type: string }
+        userId: { type: string }
+        itemId: { type: string }
+        itemName: { type: string }
+        quantity: { type: integer }
+        borrowedAt: { type: string, format: date-time }
+        dueDate: { type: string, format: date-time }
+        returnedAt: { type: string, format: date-time, nullable: true }
+        lostAt: { type: string, format: date-time, nullable: true }
+        status: { type: string, enum: [active, returned, lost] }
+paths:
+  /auth/register:
+    post:
+      summary: Register a new member account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '201': { description: Member created and session issued }
+        '400': { description: Validation error or role injection rejected }
+        '409': { description: Duplicate email }
+  /auth/login:
+    post:
+      summary: Authenticate user and issue access token + refresh cookie
+      responses:
+        '200': { description: Authenticated }
+        '401': { description: Invalid credentials }
+        '429': { description: Rate limit exceeded }
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token (or serve 20s concurrent grace window)
+      security: [{ refreshCookie: [] }]
+      responses:
+        '200': { description: Access token refreshed }
+        '401': { description: Invalid, expired, or reused refresh token }
+  /auth/logout:
+    post:
+      summary: Revoke current refresh session
+      security: [{ refreshCookie: [] }]
+      responses:
+        '200': { description: Logged out }
+  /auth/logout-all:
+    post:
+      summary: Revoke all sessions for current user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: All sessions revoked }
+  /users/me:
+    get:
+      summary: Get current authenticated user profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Current user }
+  /users:
+    get:
+      summary: List users (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Paginated users }
+  /users/{id}/status:
+    patch:
+      summary: Activate or deactivate user (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated user }
+  /users/{id}/role:
+    patch:
+      summary: Promote or demote user role (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated user }
+  /items:
+    get:
+      summary: Browse and search catalog items
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Paginated catalog items }
+    post:
+      summary: Create new equipment item (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Item created }
+  /items/{id}:
+    get:
+      summary: Get item details
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Equipment item }
+    patch:
+      summary: Update item metadata or delta-adjust total stock (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated item }
+        '409': { description: Adjustment would make available stock negative }
+  /items/{id}/retire:
+    post:
+      summary: Soft-retire equipment item (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Item retired }
+  /items/{id}/movements:
+    get:
+      summary: Get append-only StockMovements audit trail (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Stock movement history }
+  /loans:
+    get:
+      summary: List all loans with filters (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Cursor-paginated loans }
+    post:
+      summary: Borrow equipment atomically inside ACID transaction
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '201': { description: Loan created (or replayed) }
+        '409': { description: Out of stock, limit reached, or overdue block }
+        '422': { description: Idempotency-Key reused with different payload }
+        '503': { description: High write contention; retry after backoff }
+  /loans/my:
+    get:
+      summary: List current user's loans
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Cursor-paginated personal loans }
+  /loans/{id}/return:
+    post:
+      summary: Return an active loan (owner or admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Loan returned and stock restored }
+        '403': { description: Non-owner member attempted return }
+        '409': { description: Loan already returned or lost }
+  /loans/{id}/lost:
+    post:
+      summary: Mark an active loan lost (admin only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Loan marked lost and totalQuantity adjusted }
+  /loans/reconcile:
+    post:
+      summary: Run snapshot-read inventory & ledger reconciliation (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Reconciliation report }
+  /analytics/summary:
+    get:
+      summary: Get cached dashboard summary metrics (admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Analytics summary }
