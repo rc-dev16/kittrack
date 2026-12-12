@@ -233,5 +233,42 @@ describe('Auth & Authorization Module', () => {
       .get('/api/v1/users/me')
       .set('Authorization', `Bearer ${member.accessToken}`);
     expect(blockedMe.status).toBe(401);
+    expect(denylistedUsers.has(String(member.user._id))).toBe(true);
+  });
+
+  test('enforces Origin header on cookie endpoints and rejects missing refresh cookie', async () => {
+    await createTestUser({
+      email: 'origin@kittrack.local',
+      password: 'Password123!',
+    });
+
+    const loginRes = await request(app).post('/api/v1/auth/login').send({
+      email: 'origin@kittrack.local',
+      password: 'Password123!',
+    });
+    const cookie = loginRes.headers['set-cookie'][0];
+
+    const badOriginRefresh = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Origin', 'https://evil.example.com')
+      .set('Cookie', cookie);
+    expect(badOriginRefresh.status).toBe(403);
+
+    const badOriginLogout = await request(app)
+      .post('/api/v1/auth/logout')
+      .set('Origin', 'https://evil.example.com')
+      .set('Cookie', cookie);
+    expect(badOriginLogout.status).toBe(403);
+
+    const missingCookie = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Origin', 'http://localhost:5173');
+    expect(missingCookie.status).toBe(401);
+
+    const validOriginRefresh = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Origin', 'http://localhost:5173')
+      .set('Cookie', cookie);
+    expect(validOriginRefresh.status).toBe(200);
   });
 });

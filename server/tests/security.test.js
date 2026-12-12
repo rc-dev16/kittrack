@@ -74,4 +74,18 @@ describe('Security & Input Validation Controls', () => {
       .send({ role: 'admin' });
     expect(escalateSelf.status).toBe(403);
   });
+
+  test('rejects dotted keys and deeply nested payloads (> 20 levels) with 400', async () => {
+    const dotted = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ 'user.email': 'a@b.com', password: 'Password123!' });
+    expect(dotted.status).toBe(400);
+
+    let nested = { leaf: 'value' };
+    for (let i = 0; i < 30; i += 1) {
+      nested = { child: nested };
+    }
+    const deepRes = await request(app).post('/api/v1/auth/login').send(nested);
+    expect(deepRes.status).toBe(400);
+  });
 });

@@ -46,7 +46,10 @@ export function createLoanService({
   userService,
   testFaultHook = async () => {},
 } = {}) {
-  async function runInTransaction(workFn, { maxRetries = 25, retryOnConflict = true } = {}) {
+  async function runInTransaction(
+    workFn,
+    { maxRetries = 25, retryOnConflict = true, maxCommitTimeMS = 3000 } = {}
+  ) {
     const session = await mongoose.startSession();
     try {
       let attempt = 0;
@@ -54,7 +57,7 @@ export function createLoanService({
         session.startTransaction({
           readConcern: { level: 'snapshot' },
           writeConcern: { w: 'majority' },
-          maxCommitTimeMS: 3000,
+          maxCommitTimeMS,
         });
 
         try {
@@ -111,7 +114,8 @@ export function createLoanService({
   }
 
   async function resolveDuplicateIdempotency(userId, idempotencyKey, requestHash) {
-    for (let i = 0; i < 6; i += 1) {
+    const backoffDelaysMs = [25, 40, 60, 80, 100, 120, 150, 180, 200, 250, 300];
+    for (let i = 0; i <= backoffDelaysMs.length; i += 1) {
       const existing = await loanRepository.findIdempotencyKey(userId, idempotencyKey);
       if (existing) {
         if (existing.requestHash !== requestHash) {
@@ -125,7 +129,9 @@ export function createLoanService({
           };
         }
       }
-      await sleep(25);
+      if (i < backoffDelaysMs.length) {
+        await sleep(backoffDelaysMs[i]);
+      }
     }
     throw new ServiceUnavailableError('Concurrent idempotent request still in progress', 1);
   }
@@ -409,7 +415,7 @@ export function createLoanService({
             mismatches,
           };
         },
-        { retryOnConflict: false }
+        { retryOnConflict: false, maxCommitTimeMS: 10000 }
       );
     },
   };

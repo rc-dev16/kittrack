@@ -5,37 +5,50 @@ export const objectIdSchema = z
   .string({ required_error: 'ID is required', invalid_type_error: 'ID must be a string' })
   .regex(/^[0-9a-fA-F]{24}$/, 'Invalid ObjectId format');
 
+const MAX_NESTING_DEPTH = 20;
+
 /**
- * Recursively checks an object/array for MongoDB operator keys ($...) or dotted keys.
+ * Recursively inspects an object/array for MongoDB operator keys ($...),
+ * dotted keys, or excessive nesting depth that could cause stack exhaustion.
  */
-function hasDangerousKeys(value) {
+function inspectPayloadSafety(value, depth = 0) {
+  if (depth > MAX_NESTING_DEPTH) {
+    return 'Request payload nesting depth exceeds maximum allowed';
+  }
   if (value === null || typeof value !== 'object') {
-    return false;
+    return null;
   }
   if (Array.isArray(value)) {
-    return value.some(hasDangerousKeys);
+    for (const item of value) {
+      const err = inspectPayloadSafety(item, depth + 1);
+      if (err) return err;
+    }
+    return null;
   }
   for (const [key, nested] of Object.entries(value)) {
     if (key.startsWith('$') || key.includes('.')) {
-      return true;
+      return 'Keys starting with "$" or containing "." are forbidden';
     }
-    if (hasDangerousKeys(nested)) {
-      return true;
-    }
+    const err = inspectPayloadSafety(nested, depth + 1);
+    if (err) return err;
   }
-  return false;
+  return null;
 }
 
 /**
- * Middleware that rejects any request containing MongoDB operator keys in body, query, or params.
+ * Middleware that rejects any request containing MongoDB operator keys, dotted keys,
+ * or excessive nesting depth in body, query, or params.
  */
 export function rejectOperatorKeys(req, _res, next) {
-  if (hasDangerousKeys(req.body) || hasDangerousKeys(req.query) || hasDangerousKeys(req.params)) {
-    return next(
-      new ValidationError('Invalid keys detected in request payload', [
-        { path: 'request', message: 'Keys starting with "$" or containing "." are forbidden' },
-      ])
-    );
+  for (const part of [req.body, req.query, req.params]) {
+    const issue = inspectPayloadSafety(part);
+    if (issue) {
+      return next(
+        new ValidationError('Invalid keys or structure detected in request payload', [
+          { path: 'request', message: issue },
+        ])
+      );
+    }
   }
   return next();
 }

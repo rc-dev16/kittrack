@@ -310,4 +310,41 @@ describe('Concurrency & Transaction Signature Tests', () => {
     expect(loans).toHaveLength(0);
     expect(movements).toHaveLength(1); // Only initial creation adjust movement
   });
+
+  test('7. Idempotency-Key after aborted mid-transaction fault does not orphan key and succeeds on retry', async () => {
+    const admin = await createTestUser({ role: 'admin' });
+    const member = await createTestUser({ role: 'member' });
+
+    const itemRes = await request(app)
+      .post('/api/v1/items')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        name: 'Retryable Board',
+        category: 'Boards',
+        totalQuantity: 5,
+        location: 'Shelf R',
+      });
+    const itemId = itemRes.body.item._id;
+    const key = 'idem-after-fault-001';
+    const dueDate = futureDateDays(4);
+
+    shouldInjectFault = true;
+    const failed = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .set('Idempotency-Key', key)
+      .send({ itemId, quantity: 1, dueDate });
+    expect(failed.status).toBe(500);
+
+    // Marker rolled back cleanly -> retry with the exact same key succeeds
+    shouldInjectFault = false;
+    const retried = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .set('Idempotency-Key', key)
+      .send({ itemId, quantity: 1, dueDate });
+    expect(retried.status).toBe(201);
+    expect(retried.headers['idempotent-replayed']).toBeUndefined();
+    expect((await Item.findById(itemId).lean()).availableQuantity).toBe(4);
+  });
 });

@@ -1,6 +1,7 @@
 import request from 'supertest';
 import {
   clearTestDatabase,
+  setupTestEnv,
   startTestDatabase,
   stopTestDatabase,
 } from './helpers/db.js';
@@ -232,5 +233,65 @@ describe('Loans Module (Borrow, Return, Mark Lost, Overdue, Reconcile)', () => {
       .set('Authorization', `Bearer ${admin.accessToken}`);
     expect(reconcile.status).toBe(200);
     expect(reconcile.body.mismatchCount).toBe(0);
+  });
+
+  test('detects stock drift in reconcile(), blocks non-admin markLost, validates Idempotency-Key, and respects BLOCK_BORROW_IF_OVERDUE=false', async () => {
+    const admin = await createTestUser({ role: 'admin' });
+    const member = await createTestUser({ role: 'member' });
+    const item = await seedItem(admin.accessToken, { totalQuantity: 10 });
+
+    // Invalid Idempotency-Key (empty / > 128 chars) -> 400
+    const emptyKey = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .set('Idempotency-Key', '   ')
+      .send({ itemId: item._id, quantity: 1, dueDate: futureDateDays(3) });
+    expect(emptyKey.status).toBe(400);
+
+    const longKey = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .set('Idempotency-Key', 'x'.repeat(129))
+      .send({ itemId: item._id, quantity: 1, dueDate: futureDateDays(3) });
+    expect(longKey.status).toBe(400);
+
+    const borrowRes = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .send({ itemId: item._id, quantity: 1, dueDate: futureDateDays(3) });
+    expect(borrowRes.status).toBe(201);
+
+    // Non-admin cannot mark a loan lost -> 403
+    const memberMarkLost = await request(app)
+      .post(`/api/v1/loans/${borrowRes.body.loan._id}/lost`)
+      .set('Authorization', `Bearer ${member.accessToken}`);
+    expect(memberMarkLost.status).toBe(403);
+
+    // Make loan overdue and toggle BLOCK_BORROW_IF_OVERDUE=false
+    await Loan.updateOne(
+      { _id: borrowRes.body.loan._id },
+      { $set: { dueDate: new Date(Date.now() - 60_000) } }
+    );
+    setupTestEnv({ BLOCK_BORROW_IF_OVERDUE: 'false' });
+    const allowedWhenDisabled = await request(app)
+      .post('/api/v1/loans')
+      .set('Authorization', `Bearer ${member.accessToken}`)
+      .send({ itemId: item._id, quantity: 1, dueDate: futureDateDays(3) });
+    expect(allowedWhenDisabled.status).toBe(201);
+    setupTestEnv({ BLOCK_BORROW_IF_OVERDUE: 'true' });
+
+    // Simulate silent drift directly in DB and verify reconcile() flags mismatch
+    await Item.updateOne({ _id: item._id }, { $set: { availableQuantity: 2 } });
+    const driftReport = await request(app)
+      .post('/api/v1/loans/reconcile')
+      .set('Authorization', `Bearer ${admin.accessToken}`);
+    expect(driftReport.status).toBe(200);
+    expect(driftReport.body.mismatchCount).toBe(1);
+    expect(driftReport.body.mismatches[0]).toMatchObject({
+      itemId: String(item._id),
+      storedAvailable: 2,
+      expectedAvailableFromLoans: 8,
+      ledgerAvailableSum: 8,
+    });
   });
 });

@@ -20,6 +20,7 @@
 | [09-load-test-plan.md](./09-load-test-plan.md) | k6 workload definition, thresholds, local multi-instance Compose setup |
 | [10-security.md](./10-security.md) | OWASP API Top 10 checklist, trust boundaries, threat model |
 | [11-operations.md](./11-operations.md) | Environment config, VPS Docker deployment, logging, health checks, recovery |
+| [12-ai-development-code0.md](./12-ai-development-code0.md) | AI development experience using Code0 VS Code extension |
 | [openapi.yaml](./openapi.yaml) | OpenAPI 3.0 machine-readable API specification |
 | [known-limitations.md](./known-limitations.md) | Current v1 boundaries and future roadmap |
 

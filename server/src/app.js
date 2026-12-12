@@ -9,6 +9,7 @@ import { logger } from './config/logger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { rejectOperatorKeys } from './middleware/validate.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
+import { ForbiddenError } from './utils/errors.js';
 
 /**
  * Builds and configures the stateless Express application.
@@ -53,7 +54,7 @@ export function createApp({
         if (env.ALLOWED_ORIGINS.includes(origin)) {
           return callback(null, true);
         }
-        return callback(new Error(`Origin ${origin} not allowed by CORS`));
+        return callback(new ForbiddenError(`Origin ${origin} not allowed by CORS`));
       },
       credentials: true,
     })

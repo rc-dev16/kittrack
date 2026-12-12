@@ -9,6 +9,7 @@ import { createApp } from '../src/app.js';
 import { createApiRouter } from '../src/routes.js';
 import { createRedisService } from '../src/config/redis.js';
 import { createRateLimiters } from '../src/middleware/rateLimit.js';
+import { Item } from '../src/modules/inventory/item.model.js';
 
 function createMockRedisClient() {
   const store = new Map();
@@ -253,5 +254,50 @@ describe('Redis Caching, Rate Limiting & Fail-Open Behaviour', () => {
     });
     expect(blocked.status).toBe(429);
     expect(blocked.headers['retry-after']).toBeDefined();
+  });
+
+  test('filters inactive items on cache hit, coalesces concurrent misses, and caches analytics summary', async () => {
+    const admin = await createTestUser({ role: 'admin' });
+    const member = await createTestUser({ role: 'member' });
+
+    const i1 = await request(app)
+      .post('/api/v1/items')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ name: 'Item A', category: 'Sensors', totalQuantity: 5, location: 'A1' });
+    await request(app)
+      .post('/api/v1/items')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ name: 'Item B', category: 'Sensors', totalQuantity: 5, location: 'B1' });
+
+    // 1. Concurrent misses coalesce into a single DB fetch / miss count = 1
+    const [c1, c2, c3] = await Promise.all([
+      request(app).get('/api/v1/items').set('Authorization', `Bearer ${member.accessToken}`),
+      request(app).get('/api/v1/items').set('Authorization', `Bearer ${member.accessToken}`),
+      request(app).get('/api/v1/items').set('Authorization', `Bearer ${member.accessToken}`),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    expect(c3.status).toBe(200);
+    expect(redisService.getMetrics().catalogMisses).toBe(1);
+
+    // 2. Mark Item A inactive directly without invalidating cache -> liveLookup filters it out
+    await Item.updateOne({ _id: i1.body.item._id }, { $set: { isActive: false } });
+    const afterInactive = await request(app)
+      .get('/api/v1/items')
+      .set('Authorization', `Bearer ${member.accessToken}`);
+    expect(afterInactive.status).toBe(200);
+    expect(afterInactive.body.items).toHaveLength(1);
+    expect(afterInactive.body.items[0].name).toBe('Item B');
+
+    // 3. Analytics summary cache miss then hit
+    const a1 = await request(app)
+      .get('/api/v1/analytics/summary')
+      .set('Authorization', `Bearer ${admin.accessToken}`);
+    const a2 = await request(app)
+      .get('/api/v1/analytics/summary')
+      .set('Authorization', `Bearer ${admin.accessToken}`);
+    expect(a1.status).toBe(200);
+    expect(a2.status).toBe(200);
+    expect(redisService.getMetrics()).toMatchObject({ analyticsMisses: 1, analyticsHits: 1 });
   });
 });
