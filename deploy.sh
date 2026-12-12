@@ -29,7 +29,8 @@ echo "Waiting for KitTrack API readiness (/ready)..."
 for i in $(seq 1 30); do
   if docker exec kittrack-api wget -qO- http://localhost:3000/ready 2>/dev/null | grep -q '"status":"ready"'; then
     echo "KitTrack VPS stack is ready."
-    echo "Seed admin if first deploy: docker exec kittrack-api npm run seed:admin"
+    echo "Ensuring admin account is seeded..."
+    docker exec kittrack-api npm run seed:admin
     exit 0
   fi
   sleep 2
