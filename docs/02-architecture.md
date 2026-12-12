@@ -1,28 +1,37 @@
 # 02 - Architecture
 
 - **Title:** KitTrack System Architecture
-- **Version:** 1.0
-- **Status:** Reviewed
+- **Version:** 1.1
+- **Status:** Final
 - **Last Updated:** 2026-12-13
 
 ## Architectural Style
 
-KitTrack is a **modular monolith** deployed as stateless Node.js/Express instances behind an `nginx` reverse proxy on a single origin, backed by a **MongoDB replica set** (authoritative source of truth) and **Redis** (disposable, fail-open cache, rate-limit store, and access-token denylist).
+KitTrack is a **modular monolith** served under a single origin (`https://kittrack-hub.duckdns.org` in production, `http://localhost:8080` locally), backed by a **MongoDB replica set** (authoritative source of truth) and **Redis** (disposable, fail-open cache, rate-limit store, and access-token denylist).
 
-## Runtime Topology
+## Runtime Topologies
+
+### Production VPS (1-Core Shared Host behind Caddy)
 
 ```mermaid
 flowchart LR
-    Browser["Browser (React SPA, in-memory JWT)"] -->|"HTTPS / Single Origin"| Nginx["nginx (TLS, static dist, /api proxy)"]
-    Nginx --> S1["Express Instance 1 (Stateless)"]
-    Nginx --> S2["Express Instance 2 (Stateless)"]
-    Nginx --> S3["Express Instance 3 (Stateless)"]
-    S1 --> Redis["Redis (Catalog Cache, Rate Limits, Denylist - Fail Open)"]
-    S2 --> Redis
-    S3 --> Redis
-    S1 --> Mongo["MongoDB Replica Set rs0 (Source of Truth, ACID Tx)"]
-    S2 --> Mongo
-    S3 --> Mongo
+    Browser["Browser (React SPA, in-memory JWT)"] -->|"HTTPS / Single Origin"| Caddy["mentor-connect-caddy-1 (TLS, webproxy)"]
+    Caddy -->|"webproxy"| Nginx["kittrack-nginx (static dist + /api proxy)"]
+    Nginx -->|"kittrack_internal"| API["kittrack-api (Express, 256m cap)"]
+    API --> Redis["kittrack-redis (64mb LRU - Fail Open)"]
+    API --> Mongo["kittrack-mongo (rs0, WiredTiger 0.25GB)"]
+```
+
+### Local Multi-Instance Compose (`docker-compose.yml`)
+
+```mermaid
+flowchart LR
+    Browser["Browser (React SPA, in-memory JWT)"] -->|"HTTP :8080"| Nginx["nginx (static dist, least_conn /api)"]
+    Nginx --> S1["Express Instance 1"]
+    Nginx --> S2["Express Instance 2"]
+    Nginx --> S3["Express Instance 3"]
+    S1 & S2 & S3 --> Redis["Redis (Catalog Cache, Rate Limits, Denylist)"]
+    S1 & S2 & S3 --> Mongo["MongoDB Replica Set rs0 (ACID Tx)"]
 ```
 
 ## Module Layering & Dependency Rules

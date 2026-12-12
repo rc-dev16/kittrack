@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, extractErrorMessage } from '../services/api.js';
 import { StockBadge } from '../components/StockBadge.jsx';
@@ -7,42 +7,86 @@ import { ErrorBanner } from '../components/ErrorBanner.jsx';
 
 export function CatalogPage() {
   const [items, setItems] = useState([]);
+  const [catalogOptions, setCatalogOptions] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
-  const [search, setSearch] = useState('');
+  const [selectedItemId, setSelectedItemId] = useState('');
   const [category, setCategory] = useState('');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    let active = true;
+    async function loadOptions() {
+      try {
+        const res = await api.get('/items', { params: { page: 1, limit: 100 } });
+        if (active) {
+          setCatalogOptions(res.data.items || []);
+        }
+      } catch {
+        // Primary catalog fetch handles error surfacing
+      }
+    }
+    loadOptions();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const categoryOptions = useMemo(() => {
+    return Array.from(new Set(catalogOptions.map((item) => item.category))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+  }, [catalogOptions]);
+
+  const itemOptions = useMemo(() => {
+    const filtered = category
+      ? catalogOptions.filter((item) => item.category === category)
+      : catalogOptions;
+    return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
+  }, [catalogOptions, category]);
+
   const fetchCatalog = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const params = { page, limit: 12 };
-      if (search.trim()) params.search = search.trim();
-      if (category.trim()) params.category = category.trim();
-      if (inStockOnly) params.inStock = 'true';
+      if (selectedItemId) {
+        const res = await api.get(`/items/${selectedItemId}`);
+        const item = res.data.item;
+        const matchesStock = !inStockOnly || item.availableQuantity > 0;
+        const matchesCat = !category || item.category === category;
+        const visible = item && matchesStock && matchesCat ? [item] : [];
+        setItems(visible);
+        setPagination({ page: 1, totalPages: 1, total: visible.length });
+      } else {
+        const params = { page, limit: 12 };
+        if (category) params.category = category;
+        if (inStockOnly) params.inStock = 'true';
 
-      const res = await api.get('/items', { params });
-      setItems(res.data.items);
-      setPagination(res.data.pagination);
+        const res = await api.get('/items', { params });
+        setItems(res.data.items);
+        setPagination(res.data.pagination);
+      }
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [page, search, category, inStockOnly]);
+  }, [page, selectedItemId, category, inStockOnly]);
 
   useEffect(() => {
     fetchCatalog();
   }, [fetchCatalog]);
 
-  function handleSearchSubmit(e) {
-    e.preventDefault();
+  function handleResetFilters() {
+    setSelectedItemId('');
+    setCategory('');
+    setInStockOnly(false);
     setPage(1);
-    fetchCatalog();
   }
+
+  const hasActiveFilters = Boolean(selectedItemId || category || inStockOnly);
 
   return (
     <div className="space-y-6">
@@ -58,43 +102,85 @@ export function CatalogPage() {
         </div>
       </div>
 
-      <form
-        onSubmit={handleSearchSubmit}
-        className="grid grid-cols-1 gap-3 border border-grid bg-surface p-4 sm:grid-cols-4 rounded-sharp"
-      >
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-          placeholder="Search ESP32, LoRa, sensor..."
-          className="px-3 py-2 text-sm sm:col-span-2"
-        />
-        <input
-          type="text"
-          value={category}
-          onChange={(e) => {
-            setCategory(e.target.value);
-            setPage(1);
-          }}
-          placeholder="Category (e.g. Microcontrollers)"
-          className="px-3 py-2 text-sm"
-        />
-        <label className="flex items-center justify-between border border-grid bg-canvas px-3 py-2 text-xs uppercase tracking-wider text-muted cursor-pointer rounded-sharp">
-          <span>In Stock Only</span>
-          <input
-            type="checkbox"
-            checked={inStockOnly}
+      <div className="grid grid-cols-1 gap-3 border border-grid bg-surface p-4 sm:grid-cols-2 lg:grid-cols-4 rounded-sharp">
+        <div>
+          <label className="block font-mono text-[10px] uppercase tracking-wider text-muted mb-1">
+            Category
+          </label>
+          <select
+            aria-label="Filter by category"
+            value={category}
             onChange={(e) => {
-              setInStockOnly(e.target.checked);
+              const nextCategory = e.target.value;
+              setCategory(nextCategory);
+              if (
+                selectedItemId &&
+                nextCategory &&
+                catalogOptions.find((i) => i._id === selectedItemId)?.category !== nextCategory
+              ) {
+                setSelectedItemId('');
+              }
               setPage(1);
             }}
-            className="h-4 w-4 accent-cobalt"
-          />
-        </label>
-      </form>
+            className="w-full px-3 py-2 text-sm"
+          >
+            <option value="">All Categories</option>
+            {categoryOptions.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block font-mono text-[10px] uppercase tracking-wider text-muted mb-1">
+            Equipment Item
+          </label>
+          <select
+            aria-label="Filter by equipment item"
+            value={selectedItemId}
+            onChange={(e) => {
+              setSelectedItemId(e.target.value);
+              setPage(1);
+            }}
+            className="w-full px-3 py-2 text-sm"
+          >
+            <option value="">All Equipment</option>
+            {itemOptions.map((opt) => (
+              <option key={opt._id} value={opt._id}>
+                {opt.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-end">
+          <label className="flex w-full items-center justify-between border border-grid bg-canvas px-3 py-2 text-xs uppercase tracking-wider text-muted cursor-pointer rounded-sharp h-[38px]">
+            <span>In Stock Only</span>
+            <input
+              type="checkbox"
+              checked={inStockOnly}
+              onChange={(e) => {
+                setInStockOnly(e.target.checked);
+                setPage(1);
+              }}
+              className="h-4 w-4 accent-cobalt"
+            />
+          </label>
+        </div>
+
+        <div className="flex items-end">
+          <button
+            type="button"
+            disabled={!hasActiveFilters}
+            onClick={handleResetFilters}
+            className="w-full h-[38px] border border-grid bg-canvas px-3 py-2 font-mono text-xs uppercase tracking-wider text-ink hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-sharp transition-colors"
+          >
+            Reset Filters
+          </button>
+        </div>
+      </div>
 
       <ErrorBanner message={error} onDismiss={() => setError('')} />
 
@@ -106,7 +192,7 @@ export function CatalogPage() {
         </div>
       ) : items.length === 0 ? (
         <div className="border border-grid bg-surface p-10 text-center font-mono text-xs uppercase tracking-wider text-muted">
-          No equipment matches the current filters.
+          No equipment matches the selected filters.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">

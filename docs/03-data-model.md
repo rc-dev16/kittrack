@@ -1,8 +1,8 @@
 # 03 - Data Model & Index Plan
 
 - **Title:** KitTrack Data Model
-- **Version:** 1.0
-- **Status:** Reviewed
+- **Version:** 1.1
+- **Status:** Final
 - **Last Updated:** 2026-12-13
 
 ## Entity Relationship Diagram
@@ -38,20 +38,22 @@ erDiagram
 | I5 | `item.availableQuantity = item.totalQuantity - sum(activeLoans.quantity)` | Snapshot-read reconciliation check |
 | I6 | `sum(delta) = availableQuantity` and `sum(totalDelta) = totalQuantity` | Append-only `StockMovements` writes inside the same transaction |
 
-## Index Plan
+## Index Plan & Verified `explain('executionStats')` Output
 
-| Collection | Index | Purpose |
+Verified against live MongoDB 7 (`rs0`) via `server/scripts/verify-indexes.js` (**0 `COLLSCAN`s**):
+
+| Collection | Index | Verified Winning Plan |
 | --- | --- | --- |
-| `users` | `{ email: 1 }` (unique) | Login & duplicate registration prevention |
-| `items` | `{ isActive: 1, category: 1, name: 1 }` | Catalog browsing & category filter |
-| `items` | `{ name: 'text', description: 'text' }` | Text search |
-| `loans` | `{ userId: 1, status: 1, dueDate: 1 }` | My loans & borrower overdue check |
-| `loans` | `{ status: 1, dueDate: 1 }` | Admin overdue list |
-| `loans` | `{ itemId: 1, status: 1 }` | Per-item activity & active-loan check |
-| `stockMovements` | `{ itemId: 1, createdAt: -1 }` | Item audit trail & reconciliation |
-| `sessions` | `{ refreshTokenHash: 1 }` (unique), `{ userId: 1 }`, `{ tokenFamily: 1 }` | Refresh lookup, logout-all, family revocation |
-| `sessions` | `{ expiresAt: 1 }` (TTL `0`) | Automatic expired session cleanup |
-| `idempotencyKeys` | `{ userId: 1, key: 1 }` (unique), `{ createdAt: 1 }` (TTL `86400s`) | Duplicate borrow prevention & 24h cleanup |
+| `users` | `{ email: 1 }` (unique) | `LIMIT -> PROJECTION_SIMPLE -> FETCH -> IXSCAN (email_1)` |
+| `items` | `{ isActive: 1, category: 1, name: 1 }` | `FETCH -> IXSCAN (isActive_1_category_1_name_1)` |
+| `items` | `{ name: 'text', description: 'text' }` | `FETCH -> TEXT_MATCH (name_text_description_text)` |
+| `loans` | `{ userId: 1, status: 1, dueDate: 1 }` | `FETCH -> IXSCAN (userId_1_status_1_dueDate_1)` |
+| `loans` | `{ status: 1, dueDate: 1 }` | `FETCH -> IXSCAN (status_1_dueDate_1)` |
+| `loans` | `{ itemId: 1, status: 1 }` | `FETCH -> IXSCAN (itemId_1_status_1)` |
+| `stockMovements` | `{ itemId: 1, createdAt: -1 }` | `FETCH -> IXSCAN (itemId_1_createdAt_-1)` |
+| `sessions` | `{ refreshTokenHash: 1 }` (unique) | `LIMIT -> FETCH -> IXSCAN (refreshTokenHash_1)` |
+| `sessions` | `{ userId: 1 }`, `{ tokenFamily: 1 }`, TTL `{ expiresAt: 1 }` | `FETCH -> IXSCAN (userId_1)` |
+| `idempotencyKeys` | `{ userId: 1, key: 1 }` (unique), TTL `{ createdAt: 1 }` (24h) | `LIMIT -> FETCH -> IXSCAN (userId_1_key_1)` |
 
 ## Open Questions
 

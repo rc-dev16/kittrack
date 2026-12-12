@@ -1,5 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import { BrandLogo } from './BrandLogo.jsx';
 
 function NavItem({ to, label }) {
   return (
@@ -36,11 +37,8 @@ export function Navbar() {
     <header className="border-b border-grid bg-surface">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-6">
-          <NavLink to="/catalog" className="flex items-center gap-2.5 py-3">
-            <span className="inline-block h-3 w-3 bg-cobalt" />
-            <span className="font-sans text-sm font-bold uppercase tracking-[0.18em] text-ink">
-              KitTrack
-            </span>
+          <NavLink to="/" className="flex items-center py-3">
+            <BrandLogo size="sm" />
           </NavLink>
 
           <nav className="hidden md:flex items-center gap-1 border-l border-grid pl-4">
@@ -86,6 +84,20 @@ export function Navbar() {
           </button>
         </div>
       </div>
+
+      {/* Compact Mobile Nav */}
+      <nav className="flex md:hidden items-center gap-2 overflow-x-auto border-t border-grid px-4">
+        <NavItem to="/catalog" label="Catalog" />
+        <NavItem to="/my-loans" label="My Loans" />
+        {user?.role === 'admin' && (
+          <>
+            <NavItem to="/admin" label="Dashboard" />
+            <NavItem to="/admin/inventory" label="Inventory" />
+            <NavItem to="/admin/loans" label="Loans" />
+            <NavItem to="/admin/users" label="Users" />
+          </>
+        )}
+      </nav>
     </header>
   );
 }

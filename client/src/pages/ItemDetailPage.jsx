@@ -187,10 +187,6 @@ export function ItemDetailPage() {
               />
             </div>
 
-            <div className="font-mono text-[10px] text-muted truncate">
-              Key: {idempotencyKey}
-            </div>
-
             <button
               type="submit"
               disabled={submitting || !item.isActive || item.availableQuantity < 1}

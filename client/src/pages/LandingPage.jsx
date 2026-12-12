@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import { BrandLogo } from '../components/BrandLogo.jsx';
 
 const HOW_IT_WORKS = [
   {
@@ -54,15 +55,9 @@ export function LandingPage() {
       {/* Top Bar */}
       <header className="border-b border-grid bg-surface">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <span className="inline-block h-3 w-3 bg-cobalt" />
-            <span className="font-sans text-sm font-bold uppercase tracking-[0.2em] text-ink">
-              KitTrack
-            </span>
-            <span className="hidden sm:inline-block border-l border-grid pl-3 font-mono text-[11px] uppercase tracking-wider text-muted">
-              Lab Gear &amp; Equipment
-            </span>
-          </div>
+          <Link to="/" className="flex items-center">
+            <BrandLogo showTag tagText="Lab Gear & Equipment" />
+          </Link>
 
           <div className="flex items-center gap-3">
             {bootstrapping ? (
